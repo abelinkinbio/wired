@@ -40,14 +40,14 @@ class DetectorTests(unittest.TestCase):
         self.assertTrue([e for e in run(seq) if e["t"] == "grind_ended"])
 
 class PollIntervalTests(unittest.TestCase):
-    def test_default_is_fifteen_minutes(self):
+    def test_local_polling_defaults_off(self):
         import os
         saved = os.environ.get("POLL_INTERVAL_S")
         try:
             os.environ.pop("POLL_INTERVAL_S", None)
+            self.assertEqual(load_cfg()["poll_interval_s"], 0.0)
+            os.environ["POLL_INTERVAL_S"] = "900"
             self.assertEqual(load_cfg()["poll_interval_s"], 900.0)
-            os.environ["POLL_INTERVAL_S"] = "1200"
-            self.assertEqual(load_cfg()["poll_interval_s"], 1200.0)
         finally:
             if saved is None:
                 os.environ.pop("POLL_INTERVAL_S", None)

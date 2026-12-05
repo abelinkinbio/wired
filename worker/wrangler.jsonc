@@ -1,15 +1,17 @@
 {
-  // is-abe-caffeinated
-  // Every id below is a PLACEHOLDER. Nothing has been created in Cloudflare.
-  // Replace them when Abe re-auths and approves a deploy. Do not put secrets here.
+  // is-abe-caffeinated. Resource ids are Abe's account. They are not secrets.
+  // Sync email and password are Worker secrets, not vars. See the README.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "is-abe-caffeinated",
+  "account_id": "9c5b73c8fdcfd52986f076bf9d1b26ed",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-05",
   "compatibility_flags": ["nodejs_compat"],
 
-  // Hostname and Access sit in front of /bridge and /control at deploy time.
-  // Public reads (/api/status, /api/heatmap) are meant for the separate blog.
+  // Hostname is added when Access is in front of /bridge and /control.
+  // "routes": [{ "pattern": "coffee-api.example.com", "custom_domain": true }],
+
+  "triggers": { "crons": ["*/15 * * * *"] },
 
   "durable_objects": {
     "bindings": [{ "name": "HUB", "class_name": "CoffeeHub" }]
@@ -19,22 +21,38 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "coffee",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_name": "wired-coffee",
+      "database_id": "8b4ce43e-5a52-41cd-be33-f0798222ce4b",
       "migrations_dir": "migrations"
     }
   ],
 
   "kv_namespaces": [
-    { "binding": "CACHE", "id": "00000000000000000000000000000000" }
+    { "binding": "CACHE", "id": "1938d9a1bf8f49d496157b4b8ce7f09b" }
   ],
 
-  // Low-volume personal worker: keep logs and traces so a grind is visible.
+  "r2_buckets": [{ "binding": "ASSETS", "bucket_name": "wired-coffee-assets" }],
+
+  "queues": {
+    "producers": [{ "binding": "GRIND_QUEUE", "queue": "wired-coffee-grinds" }],
+    "consumers": [
+      {
+        "queue": "wired-coffee-grinds",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 5,
+        "dead_letter_queue": "wired-coffee-grinds-dlq"
+      }
+    ]
+  },
+
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "head_sampling_rate": 1 },
     "traces": { "enabled": true, "head_sampling_rate": 1 }
   },
+
+  "secrets": { "required": ["SYNC_EMAIL", "SYNC_PASSWORD"] },
 
   "vars": {
     "TZ": "Europe/Lisbon",
@@ -46,14 +64,16 @@
     "BRIDGE_CLIENT_ID": "PLACEHOLDER.access",
     "CONTROL_CLIENT_ID": "PLACEHOLDER.access",
 
-    // off | dry-run | live. Ships off. Both this and the bridge switch must change
-    // before any grind command can be sent.
     "REMOTE_START_MODE": "off",
     "REMOTE_START_TTL_S": "45",
     "REMOTE_START_MAX_GRIND_S": "25",
     "REQUIRE_PORTAFILTER_WEIGHT": "true",
     "MIN_PORTAFILTER_G": "250",
 
-    "CAFFEINE_MG_PER_G_DOSE": "4.0"
+    "CAFFEINE_MG_PER_G_DOSE": "4.0",
+
+    // Optional. Empty means discover an E64 from the Sync device list.
+    "SYNC_DEVICE_ID": "",
+    "SYNC_DEVICE_SERIAL": ""
   }
 }

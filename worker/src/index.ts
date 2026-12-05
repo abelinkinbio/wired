@@ -2,7 +2,8 @@ import { verifyAccess } from './access.ts';
 import { CoffeeHub } from './hub.ts';
 import { validateGrind } from './ingest.ts';
 import { cachedStatus, localParts } from './logic.ts';
-import type { PublicStatus } from './types.ts';
+import { pollSync } from './sync.ts';
+import type { GrindMessage, PublicStatus } from './types.ts';
 
 export { CoffeeHub };
 
@@ -61,7 +62,31 @@ export default {
 
     return json({ error: 'not found' }, 404);
   },
-} satisfies ExportedHandler<Env>;
+
+  async scheduled(_controller, env, ctx): Promise<void> {
+    ctx.waitUntil(pollSync(env).then(
+      (result) => console.log(JSON.stringify({ message: 'sync poll', queued: result.queued, note: result.note })),
+      (err: unknown) => console.error(JSON.stringify({ message: 'sync poll failed', error: err instanceof Error ? err.message : 'error' })),
+    ));
+  },
+
+  async queue(batch, env): Promise<void> {
+    for (const msg of batch.messages) {
+      try {
+        const grind = validateGrind(msg.body.grind);
+        if (grind) await hub(env).acceptGrind(grind);
+        msg.ack();
+      } catch (err) {
+        console.error(JSON.stringify({
+          message: 'grind store failed',
+          id: msg.body?.grind?.id,
+          error: err instanceof Error ? err.message : 'error',
+        }));
+        msg.retry({ delaySeconds: 30 });
+      }
+    }
+  },
+} satisfies ExportedHandler<Env, GrindMessage>;
 
 function canonical(p: string): string {
   if (p === '/api/coffee/status') return '/api/status';

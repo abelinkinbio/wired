@@ -24,6 +24,8 @@ export interface GrindIn {
   raw?: unknown;
 }
 
+export type GrindMessage = { kind: 'grind'; grind: GrindIn };
+
 export interface GrindRow extends GrindIn {
   tz: string;
   localDate: string;

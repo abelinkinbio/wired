@@ -76,7 +76,7 @@ So 30001 is **unverified**. It may be something Abe saw in a scan, a different i
 ## What this means for the project
 
 1. **A 15-minute `RequestDriverState` poll does not count coffees.** The read itself is confirmed, and a sample that lands mid-grind can still be noticed, but a grind lasts seconds. No confirmed local read publishes a cumulative grind counter or a last-grind timestamp (see below). The Sync cloud does have both, behind Abe's account, and it is not what the bridge polls.
-2. **Sync cloud enrichment is optional and off.** The cloud has the best-documented dose, time, setting and success fields, and it can arrive minutes late. Nothing in this repo logs into Sync. A later import can post rows to `/bridge/backfill`; the store merges them with a nearby local row.
+2. **Sync is the count.** The Worker cron logs in and reads grind events. Dose, grind time, burr setting, success, and `deviceDate`/`cloudDate` come from that list. `totalGrinds` is only a sanity check. The cloud cannot start a grind. Recipe writes exist in the Home Assistant client and are not used here.
 3. **Remote start stays off.** Community notes say grind-start is development-gated on stock firmware, no payload is published, and the grinder's own design starts a grind when a portafilter is inserted and released. The Worker and the bridge both default to off, and this repo does not modify firmware.
 
 ## Counters and last-grind time (checked 2026-12-05)

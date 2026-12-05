@@ -3,11 +3,10 @@
 e64_bridge.py: outbound bridge between a Mahlkönig E64 WS on the home LAN and the
 is-abe-caffeinated Worker.
 
-It logs into the grinder and polls RequestDriverState every 15 minutes
-(POLL_INTERVAL_S, default 900). A grind lasts seconds, and no confirmed local
-read exposes a grind counter or a last-grind time, so this poll does not count
-coffees. Nothing at home listens. The uplink authenticates only with a
-Cloudflare Access service token (CF-Access-Client-Id and CF-Access-Client-Secret).
+Coffees are counted by the Worker Sync cron, not by this process. Local
+RequestDriverState polling is off unless POLL_INTERVAL_S is set above 0.
+The bridge stays for a future remote start. Nothing at home listens. The
+uplink, when used, authenticates only with a Cloudflare Access service token.
 
 Confirmed protocol (see docs/RESEARCH.md): POST https://<ip>/rest_api/login,
 wss://<ip>:9997/?token=..., {"type","msgId"} / "<Type>Result" + refId, ping/pong,
@@ -468,7 +467,7 @@ def load_cfg() -> dict:
         "host": env("GRINDER_HOST"), "role": env("GRINDER_ROLE", "Owner"),
         "password": read_secret_file(env("GRINDER_PASSWORD_FILE")),
         "wss_port": int(env("GRINDER_WSS_PORT", "9997")), "rest_port": int(env("GRINDER_REST_PORT", "443")), "cert": env("GRINDER_CERT_SHA256"),
-        "poll_interval_s": float(env("POLL_INTERVAL_S", "900")),
+        "poll_interval_s": float(env("POLL_INTERVAL_S", "0")),
     }
 
 # ───────────────────────────── subcommands ─────────────────────────────
@@ -516,7 +515,15 @@ def stamp_hopper(grind: dict) -> dict:
         return {**grind, "decaf": False}
     return grind
 
+async def idle_off():
+    log.info("local polling is off and remote start is off. Coffees come from the Worker Sync cron.")
+    while True:
+        await asyncio.sleep(3600)
+
 async def cmd_run(cfg):
+    if cfg["poll_interval_s"] <= 0 and env("ENABLE_REMOTE_START", "0") != "1":
+        await idle_off()
+        return
     for k in ("host", "password"):
         if not cfg[k]: sys.exit(f"missing config: {k}")
     url = env("WORKER_WSS_URL")
@@ -561,6 +568,8 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if a.cmd == "selftest": return cmd_selftest()
     cfg = load_cfg()
+    if a.cmd == "run" and cfg["poll_interval_s"] <= 0 and env("ENABLE_REMOTE_START", "0") != "1":
+        return asyncio.run(idle_off())
     if not cfg["host"]: sys.exit("set GRINDER_HOST (see .env.example)")
     if a.cmd == "pin": return asyncio.run(cmd_pin(cfg))
     if a.cmd == "probe": return asyncio.run(cmd_probe(cfg, a.listen))

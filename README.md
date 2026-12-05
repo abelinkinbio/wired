@@ -2,9 +2,9 @@
 
 Live answer for Abe's blog: has he had a non-decaf coffee in the last two hours? The same store keeps a coffees-per-day heatmap and the dose, grind time, burr setting, decaf flag, success flag, and timestamps for each grind.
 
-The grinder is a Mahlkönig E64 WS on the home Wi-Fi. A small Python bridge on the same LAN polls it and pushes events out. The Cloudflare Worker holds the public read API. This repo is the Worker and the bridge. The blog is a separate project.
+The grinder is a Mahlkönig E64 WS. The Worker signs into Mahlkönig Sync every 15 minutes, stores new grind events, and serves the public read API. The home bridge is optional and does not poll. The blog is a separate project.
 
-Nothing here has been deployed. Every Cloudflare id in `worker/wrangler.jsonc` is a placeholder.
+Nothing here has been deployed. `worker/wrangler.jsonc` names Abe's D1, KV, R2, and Queue. Sync email and password are not in that file.
 
 ## How it fits together
 
@@ -103,7 +103,7 @@ From `worker/`:
 
 ```sh
 npm ci
-npx wrangler d1 migrations apply coffee --local
+npx wrangler d1 migrations apply wired-coffee --local
 npx wrangler dev
 ```
 
@@ -114,7 +114,7 @@ curl -s http://127.0.0.1:8787/api/status
 curl -s 'http://127.0.0.1:8787/api/heatmap?year=2026'
 ```
 
-`wrangler dev` uses local D1, KV, and the Durable Object. The placeholder ids are not a real account. `npm run deploy` refuses to run; deploy stays a manual step after the placeholders are replaced. Public reads work on localhost. `/bridge/*` and `/control/*` do not: they require an Access JWT, and `wrangler dev` does not inject one.
+`wrangler dev` uses local simulations of D1, KV, the queue, and the Durable Object. `npm run deploy` refuses to run. Public reads work on localhost. `/bridge/*` and `/control/*` still require an Access JWT. The Sync cron runs only where the `SYNC_EMAIL` and `SYNC_PASSWORD` secrets exist.
 
 Checks that do not need a Cloudflare account:
 
@@ -178,9 +178,25 @@ More protocol detail is in `docs/RESEARCH.md`. `pin`, `probe`, and `capture` are
 .venv/bin/python -m unittest discover -s tests
 ```
 
-## What a 15-minute poll misses
+## Sync cron
 
-A grind lasts seconds. Sampling `RequestDriverState` every 15 minutes does not see it, and no confirmed local read gives a number to diff instead.
+Every 15 minutes (`*/15 * * * *`) the Worker logs into `sync.mahlkoenig.com`, reads new grind events, and queues them. D1 dedupes on `eventUuid`. The timestamp is `deviceDate`, then `cloudDate`. Dose, grind time, burr setting, and `successful` are stored. `quick-stats` `totalGrinds` is only a check: if it is ahead of what we stored, the cron asks for 14 days instead of 2. There is no decaf field on the event. A name that contains "decaf", or a boolean `decaf` if one shows up, marks it decaf. Otherwise the coffee counts as regular and the row says so.
+
+The pill can lag by the grinder's cloud upload (a few minutes) plus up to 15 minutes. The bridge is not required.
+
+Abe has to turn Sync on in the grinder menu, then put the Sync login in Worker secrets (these commands prompt; they do not take the password on the command line):
+
+```sh
+cd worker
+npx wrangler secret put SYNC_EMAIL
+npx wrangler secret put SYNC_PASSWORD
+```
+
+Optional vars, not secrets: `SYNC_DEVICE_ID` and `SYNC_DEVICE_SERIAL`. Empty means the cron picks the E64 from the device list.
+
+## What a local 15-minute poll would miss
+
+A grind lasts seconds. Sampling `RequestDriverState` on the LAN does not see it, and no confirmed local read gives a counter. That is why the bridge's `POLL_INTERVAL_S` defaults to 0.
 
 Checked against `docs/RESEARCH.md` and the community clients:
 
@@ -191,13 +207,7 @@ Checked against `docs/RESEARCH.md` and the community clients:
 - `download_database` might hold history. Its schema is unpublished.
 - Whether the grinder pushes a grind-finished frame is unknown. Every known client polls.
 
-The cloud does have a counter and a history. Sync `quick-stats` exposes `totalGrinds` and `totalShots` (`sensor.py` marks them `requires_cloud=True`). Sync grind-event query exposes each grind's `eventUuid` and `deviceDate` / `cloudDate`. That API is unofficial, needs Abe's Sync account, and is not called by this bridge.
-
-So with the default poll, `/api/status` stays not caffeinated and `/api/heatmap` stays empty unless a sample happens to land in the middle of a grind. That is not "up to 15 minutes late". The coffees are missed. The Worker still applies the 2-hour window and the Lisbon day to any grind event that does arrive (a manual `/bridge/backfill`, or a future Sync import).
-
-**Best alternative that is actually confirmed:** poll Sync `quick-stats` or the grind-event query every 15 minutes, diff `totalGrinds` or new `eventUuid`s, and stamp each new coffee with `deviceDate` when the event has one, otherwise with the poll time. The pill would then lag by the cloud upload (a few minutes) plus up to 15 minutes. Say if that account should be wired in.
-
-**Best local alternative, not confirmed:** keep this socket open and do not poll, only listen. The bridge already holds the socket and will record an unsolicited frame that looks like driver state. Nothing documents that the grinder sends one. `python e64_bridge.py capture --minutes 5 --no-poll` while grinding is how to find out. Until that capture shows a push or a counter, faster `RequestDriverState` polling is the only confirmed local way to notice a grind.
+The field list and what is confirmed versus inferred is in `docs/RESEARCH.md`. The Worker uses the grind-event list and, on HTTP 403, `GET /api/device-service/grind-event/latest`. It does not start grinds and it does not assign recipes.
 
 ## Remote start
 
@@ -207,9 +217,7 @@ Stock firmware is reported to gate grind-start behind a development flag. This r
 
 ## Deploying later
 
-Replace the placeholder D1 id and KV id after `wrangler d1 create coffee` and `wrangler kv namespace create CACHE`. Apply migrations with `npx wrangler d1 migrations apply coffee --remote` only when you mean to. Put the Access values into `vars`. Add the hostname route in `wrangler.jsonc` when you have one. Then `npx wrangler deploy` from `worker/`.
-
-Queues, Analytics Engine, and R2 are not bound. D1 is the record of grinds. KV caches the two public reads. Those other products can wait.
+D1 `wired-coffee`, KV `wired-cache`, R2 `wired-coffee-assets`, and queue `wired-coffee-grinds` are already named in `wrangler.jsonc`. Apply the migration remotely only when you mean to: `npx wrangler d1 migrations apply wired-coffee --remote`. Put the Access audience values into `vars`, uncomment the hostname route, set the two Sync secrets, then `npx wrangler deploy` from `worker/`. `npm run deploy` still refuses.
 
 Do not commit `.env`, `owner.pass`, Access client secrets, or the grinder password.
 
@@ -217,9 +225,9 @@ Do not commit `.env`, `owner.pass`, Access client secrets, or the grinder passwo
 
 ```
 worker/                 Worker (TypeScript)
-  wrangler.jsonc        placeholder bindings
+  wrangler.jsonc        account resources, cron, queue
   migrations/0001_init.sql
-  src/                  router, CoffeeHub, ingest, Access check
+  src/                  router, CoffeeHub, ingest, Sync cron
   test/                 node:test
 bridge/                 Python bridge
   e64_bridge.py         pin, probe, capture, run, selftest
