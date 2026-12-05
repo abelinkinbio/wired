@@ -58,9 +58,9 @@
     "TZ": "Europe/Lisbon",
     "WINDOW_MINUTES": "120",
 
-    "ACCESS_TEAM_DOMAIN": "https://YOUR-TEAM.cloudflareaccess.com",
-    "ACCESS_AUD_BRIDGE": "PLACEHOLDER_AUD_FOR_/bridge/*",
-    "ACCESS_AUD_CONTROL": "PLACEHOLDER_AUD_FOR_/control/*",
+    "ACCESS_TEAM_DOMAIN": "https://abelinkinbio.cloudflareaccess.com",
+    "ACCESS_AUD_BRIDGE": "6a637378b18313832ca7031d3c2e814289eee90247bb58f745261bba42a3d0a0",
+    "ACCESS_AUD_CONTROL": "4a0ea5f45446d5d38e0279f4a14f9fff835ad97617a4a66593b4b0fa01b3d6b4",
     "BRIDGE_CLIENT_ID": "PLACEHOLDER.access",
     "CONTROL_CLIENT_ID": "PLACEHOLDER.access",
 
