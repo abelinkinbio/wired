@@ -3,10 +3,10 @@
 e64_bridge.py: outbound bridge between a Mahlkönig E64 WS on the home LAN and the
 is-abe-caffeinated Worker.
 
-It logs into the grinder, polls RequestDriverState about once a second, and pushes grind
-events out over WebSocket. Nothing at home listens. A Cloudflare Access service token
-authenticates the uplink once the Worker is deployed. Against `wrangler dev` on this
-laptop, set DEV_BRIDGE_TOKEN instead.
+It logs into the grinder, polls RequestDriverState every 15s while idle and about once
+a second while a grind looks active, and pushes grind events out over WebSocket.
+Nothing at home listens. The uplink authenticates only with a Cloudflare Access
+service token (CF-Access-Client-Id and CF-Access-Client-Secret).
 
 Confirmed protocol (see docs/RESEARCH.md): POST https://<ip>/rest_api/login,
 wss://<ip>:9997/?token=..., {"type","msgId"} / "<Type>Result" + refId, ping/pong,
@@ -27,12 +27,15 @@ import argparse, asyncio, hashlib, json, logging, os, re, ssl, sys, time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlparse
-
 import aiohttp
 
 log = logging.getLogger("e64-bridge")
-VERSION = "0.2.0"
+VERSION = "0.3.0"
+# The Home Assistant client re-logs after about 600s. Refresh earlier so a slow
+# poll does not keep using an expired grinder token. Ping/pong stays on the socket
+# the whole time; it does not depend on the poll interval.
+TOKEN_REFRESH_S = 540
+WS_HEARTBEAT_S = 20.0
 
 # ───────────────────────────── config ─────────────────────────────
 
@@ -110,7 +113,7 @@ class GrinderClient:
             token = await self.login()
             self.ws = await self._session.ws_connect(
                 f"wss://{self.host}:{self.wss_port}/?token={token}",
-                ssl=self._ssl(), heartbeat=15.0, compress=0,
+                ssl=self._ssl(), heartbeat=WS_HEARTBEAT_S, compress=0,
             )
         except BaseException:
             await self._session.close()
@@ -248,6 +251,39 @@ class GrindDetector:
         self._last = s
         return out
 
+    @property
+    def grinding(self) -> bool:
+        return self._active
+
+# ───────────────────────────── poll cadence ─────────────────────────────
+
+@dataclass
+class PollCadence:
+    """Idle polls are slow. A sample that looks like a grind started speeds up until idle, or until the cap."""
+
+    idle_s: float = 15.0
+    active_s: float = 1.0
+    active_max_s: float = 60.0
+    _fast_since: float | None = None
+    _capped: bool = False
+
+    def delay_after(self, grinding: bool, now: float) -> float:
+        if not grinding:
+            self._fast_since = None
+            self._capped = False
+            return self.idle_s
+        if self._capped:
+            return self.idle_s
+        if self._fast_since is None:
+            self._fast_since = now
+        if now - self._fast_since >= self.active_max_s:
+            self._capped = True
+            return self.idle_s
+        return self.active_s
+
+def session_should_refresh(started: float, now: float, limit: float = TOKEN_REFRESH_S) -> bool:
+    return now - started >= limit
+
 # ───────────────────────────── uplink to the Worker ─────────────────────────────
 
 @dataclass
@@ -289,18 +325,14 @@ async def send_up(sh: Shared, msg: dict):
         try: await sh.uplink.send_str(json.dumps(msg))
         except Exception as e: log.warning("uplink send failed: %s", safe_err(e))
 
-def uplink_headers(url: str, cid: str, secret: str, dev_token: str) -> dict[str, str]:
-    headers: dict[str, str] = {}
-    host = (urlparse(url).hostname or "").lower()
-    if dev_token and host in {"localhost", "127.0.0.1", "::1"}:
-        headers["X-Dev-Bridge-Token"] = dev_token
-    if cid and secret:
-        headers["CF-Access-Client-Id"] = cid
-        headers["CF-Access-Client-Secret"] = secret
-    return headers
+def uplink_headers(cid: str, secret: str) -> dict[str, str]:
+    """Access service token headers. There is no second shared secret."""
+    if not cid or not secret:
+        return {}
+    return {"CF-Access-Client-Id": cid, "CF-Access-Client-Secret": secret}
 
-async def uplink_loop(sh: Shared, url: str, cid: str, secret: str, dev_token: str, enable_remote: bool, start_action: dict | None):
-    headers = uplink_headers(url, cid, secret, dev_token)
+async def uplink_loop(sh: Shared, url: str, cid: str, secret: str, enable_remote: bool, start_action: dict | None):
+    headers = uplink_headers(cid, secret)
     backoff = 1
     while True:
         try:
@@ -386,15 +418,23 @@ async def handle_cmd(sh: Shared, cmd: dict, enable_remote: bool, start_action: d
 
 async def grinder_loop(sh: Shared, cfg: dict, on_grind: Callable[[dict], Any]):
     det = GrinderDetectorFactory(cfg)
+    cadence = PollCadence(cfg["poll_idle_s"], cfg["poll_active_s"], cfg["poll_active_max_s"])
     last_push, last_label = 0.0, ""
     backoff = 1
     while True:
+        refreshed = False
         try:
             async with GrinderClient(cfg["host"], cfg["password"], cfg["role"], cfg["wss_port"], cfg["cert"], rest_port=cfg["rest_port"]) as g:
-                sh.grinder = g; backoff = 1
+                sh.grinder = g
+                backoff = 1
+                started = time.monotonic()
                 log.info("connected to grinder %s", cfg["host"])
                 while g.ws is not None and not g.ws.closed:
-                    t0 = time.time()
+                    if session_should_refresh(started, time.monotonic()):
+                        log.info("re-login before grinder token expiry")
+                        refreshed = True
+                        break
+                    t0 = time.monotonic()
                     frame = await g.request("RequestDriverState")
                     s = sample_from_state(frame)
                     sh.last = s
@@ -402,20 +442,29 @@ async def grinder_loop(sh: Shared, cfg: dict, on_grind: Callable[[dict], Any]):
                     for ev in det.feed(s):
                         if ev["t"] == "grind_ended":
                             await on_grind(ev["grind"])
+                    grinding = det.grinding or label == "grinding"
+                    delay = cadence.delay_after(grinding, time.monotonic())
                     fast = time.time() < sh.fast_until
+                    if fast:
+                        delay = min(delay, cfg["poll_active_s"])
                     if label != last_label or fast or time.time() - last_push >= cfg["state_push_s"]:
                         last_label, last_push = label, time.time()
                         await send_up(sh, {"t": "state", "ts": s.ts, "state": label,
                                            **({"loadCellG": s.load_cell_g} if s.load_cell_g is not None else {}),
                                            **({"ddDum": s.dd_dum} if s.dd_dum is not None else {}),
                                            **({"motorTempC": s.motor_temp_c} if s.motor_temp_c is not None else {})})
-                    await asyncio.sleep(max(0.05, cfg["poll_s"] - (time.time() - t0)))
+                    await asyncio.sleep(max(0.0, delay - (time.monotonic() - t0)))
         except Exception as e:
             log.warning("grinder link down (%s); retry in %ss", safe_err(e), backoff)
+            sh.grinder = None
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 30)
+            continue
         sh.grinder = None
-        if sh.pending_watchdog:    # lost the grinder mid-grind? make sure Stop is attempted on reconnect path
-            pass
-        await asyncio.sleep(backoff); backoff = min(backoff * 2, 30)
+        if refreshed:
+            continue
+        await asyncio.sleep(backoff)
+        backoff = min(backoff * 2, 30)
 
 def GrinderDetectorFactory(cfg: dict) -> GrindDetector:
     return GrindDetector(serial_tail=hashlib.sha1(cfg["host"].encode()).hexdigest()[:4])
@@ -425,7 +474,10 @@ def load_cfg() -> dict:
         "host": env("GRINDER_HOST"), "role": env("GRINDER_ROLE", "Owner"),
         "password": read_secret_file(env("GRINDER_PASSWORD_FILE")),
         "wss_port": int(env("GRINDER_WSS_PORT", "9997")), "rest_port": int(env("GRINDER_REST_PORT", "443")), "cert": env("GRINDER_CERT_SHA256"),
-        "poll_s": float(env("POLL_S", "1.0")), "state_push_s": float(env("STATE_PUSH_S", "15")),
+        "poll_idle_s": float(env("POLL_IDLE_S", "15")),
+        "poll_active_s": float(env("POLL_ACTIVE_S", "1")),
+        "poll_active_max_s": float(env("POLL_ACTIVE_MAX_S", "60")),
+        "state_push_s": float(env("STATE_PUSH_S", "15")),
     }
 
 # ───────────────────────────── subcommands ─────────────────────────────
@@ -477,13 +529,11 @@ async def cmd_run(cfg):
     for k in ("host", "password"):
         if not cfg[k]: sys.exit(f"missing config: {k}")
     url = env("WORKER_WSS_URL")
-    cid, secret, dev = env("CF_ACCESS_CLIENT_ID"), env("CF_ACCESS_CLIENT_SECRET"), env("DEV_BRIDGE_TOKEN")
-    host = (urlparse(url).hostname or "").lower() if url else ""
-    local = host in {"localhost", "127.0.0.1", "::1"}
+    cid, secret = env("CF_ACCESS_CLIENT_ID"), env("CF_ACCESS_CLIENT_SECRET")
     if not url:
         sys.exit("missing WORKER_WSS_URL (see .env.example)")
-    if not ((cid and secret) or (local and dev)):
-        sys.exit("set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, or DEV_BRIDGE_TOKEN when WORKER_WSS_URL is localhost")
+    if not uplink_headers(cid, secret):
+        sys.exit("set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET")
     enable = env("ENABLE_REMOTE_START", "0") == "1"
     raw_action = env("START_ACTION_DATA")
     action = json.loads(raw_action) if enable and raw_action else None
@@ -497,7 +547,7 @@ async def cmd_run(cfg):
         log.info("grind recorded %s", stamped["id"])
     await asyncio.gather(
         grinder_loop(sh, cfg, on_grind),
-        uplink_loop(sh, url, cid, secret, dev, enable, action),
+        uplink_loop(sh, url, cid, secret, enable, action),
     )
 
 def cmd_selftest():

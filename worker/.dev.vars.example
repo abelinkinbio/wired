@@ -1,4 +1,0 @@
-# Copy to worker/.dev.vars for `wrangler dev`. Git ignores .dev.vars.
-# This value is for localhost only. The Worker rejects it on any other host,
-# and `wrangler deploy` does not upload .dev.vars.
-DEV_BRIDGE_TOKEN=local-dev-only

@@ -1,4 +1,4 @@
-import { allowDevBridge, verifyAccess } from './access.ts';
+import { verifyAccess } from './access.ts';
 import { CoffeeHub } from './hub.ts';
 import { validateGrind } from './ingest.ts';
 import { cachedStatus, localParts } from './logic.ts';
@@ -32,8 +32,7 @@ export default {
     if (p.startsWith('/api/')) return publicApi(request, env, url, p);
 
     if (p.startsWith('/bridge/')) {
-      const who = (await verifyAccess(request, env, env.ACCESS_AUD_BRIDGE, env.BRIDGE_CLIENT_ID))
-        ?? (await allowDevBridge(request, env));
+      const who = await verifyAccess(request, env, env.ACCESS_AUD_BRIDGE, env.BRIDGE_CLIENT_ID, true);
       if (!who) return json({ error: 'unauthorised' }, 401);
       if (p === '/bridge/ws') return hub(env).fetch(request);
       if (p === '/bridge/backfill' && request.method === 'POST') return backfill(request, env);

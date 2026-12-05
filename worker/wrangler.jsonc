@@ -54,10 +54,6 @@
     "REQUIRE_PORTAFILTER_WEIGHT": "true",
     "MIN_PORTAFILTER_G": "250",
 
-    "CAFFEINE_MG_PER_G_DOSE": "4.0",
-
-    // Empty in deployed config. `wrangler dev` overrides it from .dev.vars.
-    // Accepted only for requests whose host is localhost.
-    "DEV_BRIDGE_TOKEN": ""
+    "CAFFEINE_MG_PER_G_DOSE": "4.0"
   }
 }

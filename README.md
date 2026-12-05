@@ -103,7 +103,6 @@ From `worker/`:
 
 ```sh
 npm ci
-cp .dev.vars.example .dev.vars
 npx wrangler d1 migrations apply coffee --local
 npx wrangler dev
 ```
@@ -115,7 +114,7 @@ curl -s http://127.0.0.1:8787/api/status
 curl -s 'http://127.0.0.1:8787/api/heatmap?year=2026'
 ```
 
-`wrangler dev` uses local D1, KV, and the Durable Object. The placeholder ids are not a real account. `.dev.vars` is gitignored and is not uploaded on deploy. `npm run deploy` refuses to run; deploy stays a manual step after the placeholders are replaced.
+`wrangler dev` uses local D1, KV, and the Durable Object. The placeholder ids are not a real account. `npm run deploy` refuses to run; deploy stays a manual step after the placeholders are replaced. Public reads work on localhost. `/bridge/*` and `/control/*` do not: they require an Access JWT, and `wrangler dev` does not inject one.
 
 Checks that do not need a Cloudflare account:
 
@@ -128,18 +127,23 @@ npm run typecheck
 
 ## Access service token
 
-`/bridge/*` and `/control/*` fail closed while `ACCESS_AUD_BRIDGE` / `ACCESS_AUD_CONTROL` still start with `PLACEHOLDER`. Public reads stay open.
+The bridge authenticates to the Worker with a Cloudflare Access service token and nothing else. It sends two headers:
+
+```
+CF-Access-Client-Id: <client id>
+CF-Access-Client-Secret: <client secret>
+```
+
+Access checks that pair and adds `Cf-Access-Jwt-Assertion`. The Worker validates that JWT on every `/bridge/*` and `/control/*` request (signature, issuer, audience). `/bridge/*` also requires the JWT `common_name` to be `BRIDGE_CLIENT_ID`, so a human login or a different service token cannot ingest. `/control/*` accepts that app's service token or Abe's Access login. There is no second shared secret and no open ingest. While the audience values still start with `PLACEHOLDER`, both prefixes answer 401.
+
+Public `GET /api/status` and `GET /api/heatmap` stay open. They are reads.
 
 When you are ready to put the Worker on a hostname:
 
 1. Create a Zero Trust Access **service token** named `coffee-bridge`. Copy the Client ID and Client Secret once. The secret belongs only in the bridge env file on the laptop.
 2. Create a self-hosted Access application for that hostname, path `/bridge`. Policy: Service Auth, include that token.
-3. Copy the application's AUD tag into `ACCESS_AUD_BRIDGE`, the team URL (`https://<team>.cloudflareaccess.com`) into `ACCESS_TEAM_DOMAIN`, and the token's client id into `BRIDGE_CLIENT_ID`. The client id is not a secret. The Worker checks it against the JWT `common_name`.
+3. Copy the application's AUD tag into `ACCESS_AUD_BRIDGE`, the team URL (`https://<team>.cloudflareaccess.com`) into `ACCESS_TEAM_DOMAIN`, and the token's client id into `BRIDGE_CLIENT_ID`. The client id is not a secret.
 4. Repeat with a second token for `/control` if you want the hopper Shortcut. Put that AUD in `ACCESS_AUD_CONTROL` and the client id in `CONTROL_CLIENT_ID`.
-
-The bridge sends `CF-Access-Client-Id` and `CF-Access-Client-Secret`. Access checks them and adds `Cf-Access-Jwt-Assertion`. The Worker verifies that JWT against the team JWKS, so a request that reached the Worker without Access (for example `workers.dev`) is still rejected.
-
-For `wrangler dev` there is no Access proxy. Copy `worker/.dev.vars.example` to `worker/.dev.vars`. The bridge sends `X-Dev-Bridge-Token` only when `WORKER_WSS_URL` is localhost, and the Worker accepts it only from localhost while `DEV_BRIDGE_TOKEN` is set. The deployed var is empty.
 
 ## Bridge on a laptop
 
@@ -157,16 +161,16 @@ set -a; . ./.env; set +a
 .venv/bin/python e64_bridge.py pin
 ```
 
-Put the printed `GRINDER_CERT_SHA256` into `.env`. With `wrangler dev` already running and `.dev.vars` in place:
+Put the printed `GRINDER_CERT_SHA256` into `.env`, and set `WORKER_WSS_URL` plus the Access client id and secret. Then:
 
 ```sh
 set -a; . ./.env; set +a
 .venv/bin/python e64_bridge.py run
 ```
 
-`run` logs in, opens `wss://<grinder>:9997/?token=…`, polls `RequestDriverState` about once a second, and pushes a grind to `ws://127.0.0.1:8787/bridge/ws`. Grind once on the portafilter. `/api/status` should show `caffeinated: true` for a regular hopper. The next `/api/heatmap` read includes that Lisbon day; storing a grind clears the heatmap cache.
+`run` logs into the grinder (`POST /rest_api/login`), opens `wss://<grinder>:9997/?token=…`, and answers the grinder's `{"ping":true}` with `{"pong":true}`. The socket heartbeat is independent of the poll rate. About every 9 minutes the bridge logs in again so the grinder token does not expire while idle polls are slow.
 
-Against a deployed Worker, point `WORKER_WSS_URL` at `wss://<your-host>/bridge/ws` and fill `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. Leave `DEV_BRIDGE_TOKEN` empty.
+`RequestDriverState` runs every `POLL_IDLE_S` (default 15) while the grinder looks idle. A sample that looks like a grind has started (a non-idle state, or the weight fallback) switches to `POLL_ACTIVE_S` (default 1) until the grinder is idle again, or for `POLL_ACTIVE_MAX_S` (default 60), then it drops back to the idle interval. Grind once on the portafilter. `/api/status` should show `caffeinated: true` for a regular hopper. The next `/api/heatmap` read includes that Lisbon day; storing a grind clears the heatmap cache.
 
 An always-on machine can use `bridge/e64-bridge.service`. It reads `/etc/e64-bridge.env` and stores the retry outbox in `/var/lib/e64-bridge`.
 
@@ -196,7 +200,7 @@ Replace the placeholder D1 id and KV id after `wrangler d1 create coffee` and `w
 
 Queues, Analytics Engine, and R2 are not bound. D1 is the record of grinds. KV caches the two public reads. Those other products can wait.
 
-Do not commit `.env`, `owner.pass`, `.dev.vars`, Access client secrets, or the grinder password.
+Do not commit `.env`, `owner.pass`, Access client secrets, or the grinder password.
 
 ## Layout
 
