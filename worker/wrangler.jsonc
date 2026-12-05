@@ -1,0 +1,63 @@
+{
+  // is-abe-caffeinated
+  // Every id below is a PLACEHOLDER. Nothing has been created in Cloudflare.
+  // Replace them when Abe re-auths and approves a deploy. Do not put secrets here.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "is-abe-caffeinated",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-05",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // Hostname and Access sit in front of /bridge and /control at deploy time.
+  // Public reads (/api/status, /api/heatmap) are meant for the separate blog.
+
+  "durable_objects": {
+    "bindings": [{ "name": "HUB", "class_name": "CoffeeHub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CoffeeHub"] }],
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "coffee",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "kv_namespaces": [
+    { "binding": "CACHE", "id": "00000000000000000000000000000000" }
+  ],
+
+  // Low-volume personal worker: keep logs and traces so a grind is visible.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 1 }
+  },
+
+  "vars": {
+    "TZ": "Europe/Lisbon",
+    "WINDOW_MINUTES": "120",
+
+    "ACCESS_TEAM_DOMAIN": "https://YOUR-TEAM.cloudflareaccess.com",
+    "ACCESS_AUD_BRIDGE": "PLACEHOLDER_AUD_FOR_/bridge/*",
+    "ACCESS_AUD_CONTROL": "PLACEHOLDER_AUD_FOR_/control/*",
+    "BRIDGE_CLIENT_ID": "PLACEHOLDER.access",
+    "CONTROL_CLIENT_ID": "PLACEHOLDER.access",
+
+    // off | dry-run | live. Ships off. Both this and the bridge switch must change
+    // before any grind command can be sent.
+    "REMOTE_START_MODE": "off",
+    "REMOTE_START_TTL_S": "45",
+    "REMOTE_START_MAX_GRIND_S": "25",
+    "REQUIRE_PORTAFILTER_WEIGHT": "true",
+    "MIN_PORTAFILTER_G": "250",
+
+    "CAFFEINE_MG_PER_G_DOSE": "4.0",
+
+    // Empty in deployed config. `wrangler dev` overrides it from .dev.vars.
+    // Accepted only for requests whose host is localhost.
+    "DEV_BRIDGE_TOKEN": ""
+  }
+}

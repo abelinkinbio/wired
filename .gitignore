@@ -1,0 +1,16 @@
+node_modules/
+worker/worker-configuration.d.ts
+.wrangler/
+.dev.vars
+dist/
+*.tsbuildinfo
+.venv/
+__pycache__/
+*.pyc
+.env
+owner.pass
+*.pass
+captures/
+outbox.jsonl
+*.pem
+.DS_Store

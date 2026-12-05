@@ -1,0 +1,25 @@
+# /etc/systemd/system/e64-bridge.service  (Raspberry Pi / mini PC / NAS on the same LAN as the grinder)
+[Unit]
+Description=E64 WS to Cloudflare bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=e64bridge
+EnvironmentFile=/etc/e64-bridge.env
+# Laptop .env uses ./outbox.jsonl. The unit pins the outbox in the state dir.
+Environment=OUTBOX=/var/lib/e64-bridge/outbox.jsonl
+WorkingDirectory=/opt/e64-bridge
+ExecStart=/opt/e64-bridge/.venv/bin/python e64_bridge.py run
+Restart=always
+RestartSec=5
+# Hardening: it only needs outbound network and one writable state dir.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+StateDirectory=e64-bridge
+ReadWritePaths=/var/lib/e64-bridge
+
+[Install]
+WantedBy=multi-user.target
