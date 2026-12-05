@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cachedStatus, computeStatus, localParts, quarterOf, remoteStartRefusal, toRow } from '../src/logic.ts';
+import { STATE_FRESH_MS, cachedStatus, computeStatus, localParts, quarterOf, remoteStartRefusal, toRow } from '../src/logic.ts';
 
 const opts = { tz: 'Europe/Lisbon', caffeineMgPerG: 4 };
 
@@ -50,6 +50,11 @@ test('cached status clears a stale yes and expires at the Lisbon day boundary', 
   assert.equal(later!.caffeinated, false);
   const nextDay = Date.UTC(2026, 11, 6, 8, 0);
   assert.equal(cachedStatus({ ...status, updatedAt: last }, nextDay, 'Europe/Lisbon'), null);
+});
+
+test('grinder sample stays fresh across one 15-minute poll', () => {
+  assert.ok(STATE_FRESH_MS > 900_000);
+  assert.ok(STATE_FRESH_MS < 30 * 60_000);
 });
 
 test('remote start gate: happy path', () => assert.equal(remoteStartRefusal(ok), null));

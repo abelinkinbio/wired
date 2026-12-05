@@ -75,9 +75,28 @@ So 30001 is **unverified**. It may be something Abe saw in a scan, a different i
 
 ## What this means for the project
 
-1. **Live status does not wait on a capture.** Polling `RequestDriverState` is confirmed. The bridge treats a non-idle state, or a small steady weight rise, as a grind. That is enough for the 2-hour pill. A `capture` while grinding a few doses is an optional accuracy pass: it names the real `grindState` values and checks whether the load cell is dose weight or something else.
+1. **A 15-minute `RequestDriverState` poll does not count coffees.** The read itself is confirmed, and a sample that lands mid-grind can still be noticed, but a grind lasts seconds. No confirmed local read publishes a cumulative grind counter or a last-grind timestamp (see below). The Sync cloud does have both, behind Abe's account, and it is not what the bridge polls.
 2. **Sync cloud enrichment is optional and off.** The cloud has the best-documented dose, time, setting and success fields, and it can arrive minutes late. Nothing in this repo logs into Sync. A later import can post rows to `/bridge/backfill`; the store merges them with a nearby local row.
 3. **Remote start stays off.** Community notes say grind-start is development-gated on stock firmware, no payload is published, and the grinder's own design starts a grind when a portafilter is inserted and released. The Worker and the bridge both default to off, and this repo does not modify firmware.
+
+## Counters and last-grind time (checked 2026-12-05)
+
+Looked for a cumulative grind/shot counter or a last-grind timestamp on a confirmed read.
+
+| Read | What is actually published | Counter? |
+|---|---|---|
+| `RequestDriverState` | Live unit returned `ddValueDum` only (S1 `LIVE_VALIDATION.md`, values 854 then 817). HA parses that burr gap. `grindState`, `grindCurrentWeightGr`, `ntc1TempDegC` appear only in S2 unit-test fixtures, not in a live capture, and none of those fixtures is a counter. | No |
+| `RequestNachineInfo` (the firmware name; not `RequestMachineInfo`) | Confirmed to succeed on the live unit (S1). The HA client copies `serial` and `swVersion` from it and nothing else (`local_wss.py`, `coordinator.py`). | No |
+| `RequestDriverConfig` | Confirmed to succeed on the live unit (S1). No published field list contains a grind count. | No |
+| `RequestLogMessages`, `RequestAdcConfig`, `RequestConfigManagerSettings` | Closed the socket with 1001 on that unit (S1). | No |
+| Other local WSS reads | S1 `tools/e64ws_protocol.py` lists the read-only registry as those six names. There is no statistics, recipe-stats, or grind-history request in that registry. | No |
+| `download_database` | Named by static analysis (S1/S3). Schema never published. Not a confirmed counter. | No |
+| Unsolicited WSS push | Unknown. Every known client polls (S2). No grind-finished push is documented. | No |
+| Sync `POST /api/admin-service/stats/store/quick-stats` | HA sensor `total_grinds` / `total_shots` read `quick_stats.totalGrinds` and `totalShots`, with `requires_cloud=True` (S2 `sensor.py`, `const.py` `CLOUD_ADMIN_QUICK_STATS_PATH`). | Yes, cloud only |
+| Sync `POST /api/admin-service/event/grind-event/query` and `GET /api/device-service/grind-event/latest` | Per-grind `eventUuid`, `deviceDate` / `cloudDate` (S2 `analytics.py`, `const.py`; S4). This is history with timestamps, not a local counter. Upload delay is "up to a few minutes" (S6). | History, cloud only |
+| Sync `POST /api/admin-service/report/grind-count-report` | Named in S2 `const.py`. A cloud report, not a local read. | Cloud only |
+
+So a 15-minute local poll cannot diff a counter. The cloud quick-stats counter and the grind-event list could, if Abe turns Sync on later. This repo does not log into Sync.
 
 ## Remote start stays off
 

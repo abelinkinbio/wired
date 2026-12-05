@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { purgeCaches, storeGrind, validateGrind } from './ingest.ts';
-import { computeStatus, localParts, remoteStartRefusal, toRow } from './logic.ts';
+import { STATE_FRESH_MS, computeStatus, localParts, remoteStartRefusal, toRow } from './logic.ts';
 import type { GrindIn, PublicStatus } from './types.ts';
 
 /**
@@ -50,8 +50,9 @@ export class CoffeeHub extends DurableObject<Env> {
   private async save(s: HubState) { await this.ctx.storage.put('s', s); }
 
   private bridgeSockets() { return this.ctx.getWebSockets('bridge'); }
-  private bridgeOnline(s: HubState, now: number) {
-    return this.bridgeSockets().length > 0 && s.stateTs != null && now - s.stateTs < 90_000;
+  /** The bridge process is connected. Grinder state is a separate, slow sample. */
+  private bridgeOnline() {
+    return this.bridgeSockets().length > 0;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -77,8 +78,8 @@ export class CoffeeHub extends DurableObject<Env> {
       windowMinutes: Number(this.env.WINDOW_MINUTES),
       lastCoffeeAt: s.lastCoffeeAt,
       grindsToday: s.today.date === today ? s.today.n : 0,
-      grinderState: this.bridgeOnline(s, now) ? s.grinderState : 'unknown',
-      bridgeOnline: this.bridgeOnline(s, now),
+      grinderState: this.bridgeOnline() && s.stateTs != null && now - s.stateTs < STATE_FRESH_MS ? s.grinderState : 'unknown',
+      bridgeOnline: this.bridgeOnline(),
     });
   }
 
@@ -111,7 +112,7 @@ export class CoffeeHub extends DurableObject<Env> {
     if (mode === 'off') return { ok: false as const, reason: 'remote start is switched off' };
     const s = await this.load();
     const now = Date.now();
-    if (!this.bridgeOnline(s, now)) return { ok: false as const, reason: 'bridge is offline' };
+    if (!this.bridgeOnline()) return { ok: false as const, reason: 'bridge is offline' };
     const ttl = Number(this.env.REMOTE_START_TTL_S) * 1000;
     const nonce = crypto.randomUUID();
     s.pending = { nonce, action: 'start', expiresAt: now + ttl, actor };
@@ -134,7 +135,7 @@ export class CoffeeHub extends DurableObject<Env> {
 
     const refusal = remoteStartRefusal({
       mode: this.env.REMOTE_START_MODE,
-      bridgeOnline: this.bridgeOnline(s, now),
+      bridgeOnline: this.bridgeOnline(),
       grinderState: s.grinderState,
       stateAgeMs: s.stateTs == null ? null : now - s.stateTs,
       loadCellG: s.loadCellG,

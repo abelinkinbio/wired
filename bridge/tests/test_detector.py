@@ -2,7 +2,7 @@ import sys, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from e64_bridge import (
-    TOKEN_REFRESH_S, GrindDetector, PollCadence, Sample, classify, load_cfg, redact,
+    TOKEN_REFRESH_S, GrindDetector, Sample, classify, load_cfg, redact,
     safe_err, sample_from_state, session_should_refresh, stamp_hopper, uplink_headers,
 )
 
@@ -39,55 +39,29 @@ class DetectorTests(unittest.TestCase):
         seq = [(None, 0.0)] * 2 + [(None, w) for w in (2, 6, 11, 17)] + [(None, 17.0)] * 6
         self.assertTrue([e for e in run(seq) if e["t"] == "grind_ended"])
 
-class PollCadenceTests(unittest.TestCase):
-    def test_idle_stays_slow(self):
-        c = PollCadence()
-        self.assertEqual(c.delay_after(False, 0), 15)
-        self.assertEqual(c.delay_after(False, 100), 15)
-
-    def test_grind_is_fast_until_idle(self):
-        c = PollCadence()
-        self.assertEqual(c.delay_after(False, 0), 15)
-        self.assertEqual(c.delay_after(True, 10), 1)
-        self.assertEqual(c.delay_after(True, 20), 1)
-        self.assertEqual(c.delay_after(False, 25), 15)
-        self.assertEqual(c.delay_after(False, 40), 15)
-
-    def test_fast_window_caps_then_a_new_grind_is_fast_again(self):
-        c = PollCadence()
-        self.assertEqual(c.delay_after(True, 0), 1)
-        self.assertEqual(c.delay_after(True, 59), 1)
-        self.assertEqual(c.delay_after(True, 60), 15)
-        self.assertEqual(c.delay_after(True, 90), 15)
-        self.assertEqual(c.delay_after(False, 100), 15)
-        self.assertEqual(c.delay_after(True, 110), 1)
-
-    def test_intervals_come_from_the_caller(self):
-        c = PollCadence(idle_s=30, active_s=0.5, active_max_s=10)
-        self.assertEqual(c.delay_after(False, 0), 30)
-        self.assertEqual(c.delay_after(True, 1), 0.5)
-        self.assertEqual(c.delay_after(True, 11), 30)
-
-    def test_env_defaults_and_overrides(self):
+class PollIntervalTests(unittest.TestCase):
+    def test_default_is_fifteen_minutes(self):
         import os
-        keys = ["POLL_IDLE_S", "POLL_ACTIVE_S", "POLL_ACTIVE_MAX_S", "GRINDER_PASSWORD_FILE"]
-        saved = {k: os.environ.get(k) for k in keys}
+        saved = os.environ.get("POLL_INTERVAL_S")
         try:
-            for k in keys:
-                os.environ.pop(k, None)
-            cfg = load_cfg()
-            self.assertEqual((cfg["poll_idle_s"], cfg["poll_active_s"], cfg["poll_active_max_s"]), (15.0, 1.0, 60.0))
-            os.environ["POLL_IDLE_S"] = "20"
-            os.environ["POLL_ACTIVE_S"] = "2"
-            os.environ["POLL_ACTIVE_MAX_S"] = "45"
-            cfg = load_cfg()
-            self.assertEqual((cfg["poll_idle_s"], cfg["poll_active_s"], cfg["poll_active_max_s"]), (20.0, 2.0, 45.0))
+            os.environ.pop("POLL_INTERVAL_S", None)
+            self.assertEqual(load_cfg()["poll_interval_s"], 900.0)
+            os.environ["POLL_INTERVAL_S"] = "1200"
+            self.assertEqual(load_cfg()["poll_interval_s"], 1200.0)
         finally:
-            for k, v in saved.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
+            if saved is None:
+                os.environ.pop("POLL_INTERVAL_S", None)
+            else:
+                os.environ["POLL_INTERVAL_S"] = saved
+
+    def test_idle_samples_fifteen_minutes_apart_record_no_coffee(self):
+        """A grind lasts seconds. Two idle samples a poll apart are not a coffee."""
+        det = GrindDetector()
+        gap = 900_000
+        ev = []
+        ev += det.feed(Sample(T0, "Idle", 0.0, 950, 33.0))
+        ev += det.feed(Sample(T0 + gap, "Idle", 0.0, 950, 33.0))
+        self.assertFalse(ev)
 
     def test_token_refresh_is_before_the_known_expiry(self):
         self.assertGreaterEqual(TOKEN_REFRESH_S, 60)

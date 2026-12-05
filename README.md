@@ -168,9 +168,7 @@ set -a; . ./.env; set +a
 .venv/bin/python e64_bridge.py run
 ```
 
-`run` logs into the grinder (`POST /rest_api/login`), opens `wss://<grinder>:9997/?token=…`, and answers the grinder's `{"ping":true}` with `{"pong":true}`. The socket heartbeat is independent of the poll rate. About every 9 minutes the bridge logs in again so the grinder token does not expire while idle polls are slow.
-
-`RequestDriverState` runs every `POLL_IDLE_S` (default 15) while the grinder looks idle. A sample that looks like a grind has started (a non-idle state, or the weight fallback) switches to `POLL_ACTIVE_S` (default 1) until the grinder is idle again, or for `POLL_ACTIVE_MAX_S` (default 60), then it drops back to the idle interval. Grind once on the portafilter. `/api/status` should show `caffeinated: true` for a regular hopper. The next `/api/heatmap` read includes that Lisbon day; storing a grind clears the heatmap cache.
+`run` logs into the grinder (`POST /rest_api/login`), holds `wss://<grinder>:9997/?token=…` open, and answers `{"ping":true}` with `{"pong":true}`. About every 9 minutes it logs in again so the grinder token does not expire between polls. `RequestDriverState` runs every `POLL_INTERVAL_S` seconds (default 900, fifteen minutes). There is no 1-second burst.
 
 An always-on machine can use `bridge/e64-bridge.service`. It reads `/etc/e64-bridge.env` and stores the retry outbox in `/var/lib/e64-bridge`.
 
@@ -180,13 +178,26 @@ More protocol detail is in `docs/RESEARCH.md`. `pin`, `probe`, and `capture` are
 .venv/bin/python -m unittest discover -s tests
 ```
 
-## Capture is optional
+## What a 15-minute poll misses
 
-`grindState` values other than a guessed `idle` are not confirmed on a real unit. The bridge still reports live status: any state other than idle, or a small steady rise on the load cell, is a grind. A short blip is ignored.
+A grind lasts seconds. Sampling `RequestDriverState` every 15 minutes does not see it, and no confirmed local read gives a number to diff instead.
 
-`python e64_bridge.py capture --minutes 5` while you grind two or three doses writes a redacted log under `bridge/captures/` (gitignored). That log is how you later lock the state names and the dose math. It is an accuracy improvement. It is not a blocker for the pill.
+Checked against `docs/RESEARCH.md` and the community clients:
 
-Sync-cloud enrichment is also off. There is no Sync client in this repo. A future import can `POST /bridge/backfill` with up to 200 grind objects; the store merges a cloud row that lands within three minutes of a local one so the day is not double-counted.
+- The live unit's `RequestDriverState` published `ddValueDum` only (MaxRink `docs/LIVE_VALIDATION.md`). It did not publish a grind count or a last-grind time.
+- `RequestNachineInfo` succeeded on that unit. The Home Assistant client reads `serial` and `swVersion` from it (`local_wss.py`, `coordinator.py`), not a counter.
+- `RequestDriverConfig` succeeded too, with no published grind counter.
+- The read-only WSS registry is those requests plus three that closed the socket (`RequestLogMessages`, `RequestAdcConfig`, `RequestConfigManagerSettings`). There is no statistics or grind-history request in `tools/e64ws_protocol.py`.
+- `download_database` might hold history. Its schema is unpublished.
+- Whether the grinder pushes a grind-finished frame is unknown. Every known client polls.
+
+The cloud does have a counter and a history. Sync `quick-stats` exposes `totalGrinds` and `totalShots` (`sensor.py` marks them `requires_cloud=True`). Sync grind-event query exposes each grind's `eventUuid` and `deviceDate` / `cloudDate`. That API is unofficial, needs Abe's Sync account, and is not called by this bridge.
+
+So with the default poll, `/api/status` stays not caffeinated and `/api/heatmap` stays empty unless a sample happens to land in the middle of a grind. That is not "up to 15 minutes late". The coffees are missed. The Worker still applies the 2-hour window and the Lisbon day to any grind event that does arrive (a manual `/bridge/backfill`, or a future Sync import).
+
+**Best alternative that is actually confirmed:** poll Sync `quick-stats` or the grind-event query every 15 minutes, diff `totalGrinds` or new `eventUuid`s, and stamp each new coffee with `deviceDate` when the event has one, otherwise with the poll time. The pill would then lag by the cloud upload (a few minutes) plus up to 15 minutes. Say if that account should be wired in.
+
+**Best local alternative, not confirmed:** keep this socket open and do not poll, only listen. The bridge already holds the socket and will record an unsolicited frame that looks like driver state. Nothing documents that the grinder sends one. `python e64_bridge.py capture --minutes 5 --no-poll` while grinding is how to find out. Until that capture shows a push or a counter, faster `RequestDriverState` polling is the only confirmed local way to notice a grind.
 
 ## Remote start
 

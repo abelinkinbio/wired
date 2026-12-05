@@ -3,10 +3,11 @@
 e64_bridge.py: outbound bridge between a Mahlkönig E64 WS on the home LAN and the
 is-abe-caffeinated Worker.
 
-It logs into the grinder, polls RequestDriverState every 15s while idle and about once
-a second while a grind looks active, and pushes grind events out over WebSocket.
-Nothing at home listens. The uplink authenticates only with a Cloudflare Access
-service token (CF-Access-Client-Id and CF-Access-Client-Secret).
+It logs into the grinder and polls RequestDriverState every 15 minutes
+(POLL_INTERVAL_S, default 900). A grind lasts seconds, and no confirmed local
+read exposes a grind counter or a last-grind time, so this poll does not count
+coffees. Nothing at home listens. The uplink authenticates only with a
+Cloudflare Access service token (CF-Access-Client-Id and CF-Access-Client-Secret).
 
 Confirmed protocol (see docs/RESEARCH.md): POST https://<ip>/rest_api/login,
 wss://<ip>:9997/?token=..., {"type","msgId"} / "<Type>Result" + refId, ping/pong,
@@ -255,32 +256,6 @@ class GrindDetector:
     def grinding(self) -> bool:
         return self._active
 
-# ───────────────────────────── poll cadence ─────────────────────────────
-
-@dataclass
-class PollCadence:
-    """Idle polls are slow. A sample that looks like a grind started speeds up until idle, or until the cap."""
-
-    idle_s: float = 15.0
-    active_s: float = 1.0
-    active_max_s: float = 60.0
-    _fast_since: float | None = None
-    _capped: bool = False
-
-    def delay_after(self, grinding: bool, now: float) -> float:
-        if not grinding:
-            self._fast_since = None
-            self._capped = False
-            return self.idle_s
-        if self._capped:
-            return self.idle_s
-        if self._fast_since is None:
-            self._fast_since = now
-        if now - self._fast_since >= self.active_max_s:
-            self._capped = True
-            return self.idle_s
-        return self.active_s
-
 def session_should_refresh(started: float, now: float, limit: float = TOKEN_REFRESH_S) -> bool:
     return now - started >= limit
 
@@ -416,11 +391,23 @@ async def handle_cmd(sh: Shared, cmd: dict, enable_remote: bool, start_action: d
 
 # ───────────────────────────── main loops ─────────────────────────────
 
+async def publish_sample(sh: Shared, s: Sample):
+    label = classify(s)
+    await send_up(sh, {"t": "state", "ts": s.ts, "state": label,
+                       **({"loadCellG": s.load_cell_g} if s.load_cell_g is not None else {}),
+                       **({"ddDum": s.dd_dum} if s.dd_dum is not None else {}),
+                       **({"motorTempC": s.motor_temp_c} if s.motor_temp_c is not None else {})})
+
 async def grinder_loop(sh: Shared, cfg: dict, on_grind: Callable[[dict], Any]):
+    """Hold the grinder socket open. Poll RequestDriverState every poll_interval_s.
+
+    The socket stays up so a pushed frame can be logged, but no confirmed client
+    has seen the grinder push grind events. A 15-minute state poll does not
+    count coffees: a grind is over before the next sample.
+    """
     det = GrinderDetectorFactory(cfg)
-    cadence = PollCadence(cfg["poll_idle_s"], cfg["poll_active_s"], cfg["poll_active_max_s"])
-    last_push, last_label = 0.0, ""
     backoff = 1
+    next_poll = 0.0
     while True:
         refreshed = False
         try:
@@ -428,32 +415,32 @@ async def grinder_loop(sh: Shared, cfg: dict, on_grind: Callable[[dict], Any]):
                 sh.grinder = g
                 backoff = 1
                 started = time.monotonic()
-                log.info("connected to grinder %s", cfg["host"])
+                log.info("connected to grinder %s; RequestDriverState every %ss", cfg["host"], cfg["poll_interval_s"])
+
+                def on_push(frame: dict):
+                    # Unsolicited grind events are not confirmed. Record the frame
+                    # only when it already looks like driver state; do not invent a count.
+                    if not isinstance(frame, dict):
+                        return
+                    sample = sample_from_state(frame)
+                    if sample.state is None and sample.dd_dum is None and sample.load_cell_g is None:
+                        return
+                    log.info("unsolicited grinder frame (pushes are not a confirmed grind signal)")
+                    asyncio.create_task(consume_sample(sh, det, sample, on_grind))
+
+                g.on_unsolicited = on_push
                 while g.ws is not None and not g.ws.closed:
-                    if session_should_refresh(started, time.monotonic()):
+                    now = time.monotonic()
+                    if session_should_refresh(started, now):
                         log.info("re-login before grinder token expiry")
                         refreshed = True
                         break
-                    t0 = time.monotonic()
-                    frame = await g.request("RequestDriverState")
-                    s = sample_from_state(frame)
-                    sh.last = s
-                    label = classify(s)
-                    for ev in det.feed(s):
-                        if ev["t"] == "grind_ended":
-                            await on_grind(ev["grind"])
-                    grinding = det.grinding or label == "grinding"
-                    delay = cadence.delay_after(grinding, time.monotonic())
-                    fast = time.time() < sh.fast_until
-                    if fast:
-                        delay = min(delay, cfg["poll_active_s"])
-                    if label != last_label or fast or time.time() - last_push >= cfg["state_push_s"]:
-                        last_label, last_push = label, time.time()
-                        await send_up(sh, {"t": "state", "ts": s.ts, "state": label,
-                                           **({"loadCellG": s.load_cell_g} if s.load_cell_g is not None else {}),
-                                           **({"ddDum": s.dd_dum} if s.dd_dum is not None else {}),
-                                           **({"motorTempC": s.motor_temp_c} if s.motor_temp_c is not None else {})})
-                    await asyncio.sleep(max(0.0, delay - (time.monotonic() - t0)))
+                    if now >= next_poll:
+                        frame = await g.request("RequestDriverState")
+                        sample = sample_from_state(frame)
+                        await consume_sample(sh, det, sample, on_grind)
+                        next_poll = time.monotonic() + cfg["poll_interval_s"]
+                    await asyncio.sleep(min(5.0, max(0.5, next_poll - time.monotonic())))
         except Exception as e:
             log.warning("grinder link down (%s); retry in %ss", safe_err(e), backoff)
             sh.grinder = None
@@ -466,6 +453,13 @@ async def grinder_loop(sh: Shared, cfg: dict, on_grind: Callable[[dict], Any]):
         await asyncio.sleep(backoff)
         backoff = min(backoff * 2, 30)
 
+async def consume_sample(sh: Shared, det: GrindDetector, s: Sample, on_grind: Callable[[dict], Any]):
+    sh.last = s
+    for ev in det.feed(s):
+        if ev["t"] == "grind_ended":
+            await on_grind(ev["grind"])
+    await publish_sample(sh, s)
+
 def GrinderDetectorFactory(cfg: dict) -> GrindDetector:
     return GrindDetector(serial_tail=hashlib.sha1(cfg["host"].encode()).hexdigest()[:4])
 
@@ -474,10 +468,7 @@ def load_cfg() -> dict:
         "host": env("GRINDER_HOST"), "role": env("GRINDER_ROLE", "Owner"),
         "password": read_secret_file(env("GRINDER_PASSWORD_FILE")),
         "wss_port": int(env("GRINDER_WSS_PORT", "9997")), "rest_port": int(env("GRINDER_REST_PORT", "443")), "cert": env("GRINDER_CERT_SHA256"),
-        "poll_idle_s": float(env("POLL_IDLE_S", "15")),
-        "poll_active_s": float(env("POLL_ACTIVE_S", "1")),
-        "poll_active_max_s": float(env("POLL_ACTIVE_MAX_S", "60")),
-        "state_push_s": float(env("STATE_PUSH_S", "15")),
+        "poll_interval_s": float(env("POLL_INTERVAL_S", "900")),
     }
 
 # ───────────────────────────── subcommands ─────────────────────────────

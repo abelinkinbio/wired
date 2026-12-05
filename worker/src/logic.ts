@@ -27,6 +27,9 @@ export function longestStreak(dates: string[]): number {
 
 const MIN_REAL_DOSE_MG = 5_000; // under 5 g = purge / aborted, not a coffee
 
+/** Last grinder sample stays visible across one 15-minute poll, plus slack. */
+export const STATE_FRESH_MS = 20 * 60_000;
+
 /** One preset. Decaf is a hopper flag. A short dose or a failed grind is not a coffee. */
 export function toRow(g: GrindIn, opts: { tz: string; caffeineMgPerG: number }): GrindRow {
   const { date, hour } = localParts(g.endedAt, opts.tz);
