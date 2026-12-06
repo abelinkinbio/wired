@@ -136,7 +136,7 @@ CF-Access-Client-Secret: <client secret>
 
 Access checks that pair and adds `Cf-Access-Jwt-Assertion`. The Worker validates that JWT on every `/bridge/*` and `/control/*` request (signature, issuer, audience). `/bridge/*` also requires the JWT `common_name` to be `BRIDGE_CLIENT_ID`, so a human login or a different service token cannot ingest. `/control/*` accepts that app's service token or Abe's Access login. There is no second shared secret and no open ingest. While the audience values still start with `PLACEHOLDER`, both prefixes answer 401.
 
-Public `GET /api/status` and `GET /api/heatmap` stay open. They are reads.
+Public `GET /api/status` and `GET /api/heatmap` are reads. They sit behind a third Access application (`wired-coffee-api`, host-wide service auth) once the blog Worker sends its own token. Browsers never call this Worker directly: the blog proxies `/api/coffee/*` server-side with the `coffee-blog` service token (`COFFEE_ACCESS_CLIENT_ID` / `COFFEE_ACCESS_CLIENT_SECRET` secrets on the blog Worker). The `access-control-allow-origin: *` header is unused and can be dropped later. Turn off workers.dev preview URLs for this Worker after enforcing, because preview hostnames are not covered by the Access app.
 
 When you are ready to put the Worker on a hostname:
 
