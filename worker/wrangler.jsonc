@@ -61,7 +61,10 @@
     "ACCESS_TEAM_DOMAIN": "https://abelinkinbio.cloudflareaccess.com",
     "ACCESS_AUD_BRIDGE": "6a637378b18313832ca7031d3c2e814289eee90247bb58f745261bba42a3d0a0",
     "ACCESS_AUD_CONTROL": "4a0ea5f45446d5d38e0279f4a14f9fff835ad97617a4a66593b4b0fa01b3d6b4",
-    "BRIDGE_CLIENT_ID": "PLACEHOLDER.access",
+    // Client id of the Access service token `wired-bridge` (an id, not a secret).
+    "BRIDGE_CLIENT_ID": "d9256d6354bff786a7763a681a4e53e3.access",
+    // Stays a placeholder until a separate `coffee-control` token exists for the hopper Shortcut.
+    // Do not reuse the bridge token here: it would let the bridge call /control.
     "CONTROL_CLIENT_ID": "PLACEHOLDER.access",
 
     "REMOTE_START_MODE": "off",
